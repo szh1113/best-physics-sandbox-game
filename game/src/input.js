@@ -1,90 +1,162 @@
-// Input: mouse + keyboard, converted into logical playfield coordinates.
-// Clicking a toolbar button picks a tool; clicking the field places, grabs
-// or erases; dragging moves parts; keys switch tools and run commands.
-import { FIELD, PART_DEFS } from './config.js';
+// Tumbleyard — mouse and keyboard input. The toolbar lives at the top of
+// the canvas; clicking it picks a tool, clicking the yard uses the tool.
+// The rope tool needs two clicks (first anchor, then second anchor), so it
+// keeps a pending anchor between clicks. Everything else is one click.
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_GRAVITY = 4;
-export const ACTION_CLEAR = 8;
-export const ACTION_ROTATE = 16;
-export const ACTION_NEXT_CHALLENGE = 32;
-export const ACTION_SOUND = 64;
-export const ACTION_DEMO_TOWER = 128;
-export const ACTION_DEMO_CAR = 256;
-
-export function createInput(canvas, state) {
-  const input = {
-    mouse: { x: 0, y: 0, down: false },
-    actions: 0,
-    toolPicked: null,
-    placeAt: null, // {x, y} where the player clicked to place a part
-    ropeAnchor: null,
+// The live input state, created by main.js and read by the loop.
+function tyNewInput() {
+  return {
+    mouseX: 0,
+    mouseY: 0,
+    mouseDown: false,
+    grabbed: -1,      // particle index held by the mouse spring, or -1
+    ropeAnchor: null, // pending first anchor for the rope tool
+    hoverPart: null,
   };
+}
 
-  function toLogical(e) {
-    const rect = canvas.getBoundingClientRect();
-    const scale = Math.min(rect.width / FIELD.width, rect.height / FIELD.height);
-    const ox = (rect.width - FIELD.width * scale) / 2;
-    const oy = (rect.height - FIELD.height * scale) / 2;
-    return {
-      x: (e.clientX - rect.left - ox) / scale,
-      y: (e.clientY - rect.top - oy) / scale,
-    };
-  }
+function tyCanvasPos(canvas, evt) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (evt.clientX - rect.left) * (TY_W / rect.width),
+    y: (evt.clientY - rect.top) * (TY_H / rect.height),
+  };
+}
 
-  function toolbarHit(x, y) {
-    const bar = state.toolbarRect;
-    if (!bar || y < bar.y0 - 8 || y > bar.y0 + bar.h + 8) return null;
-    const keys = ['block', 'beam', 'wheel', 'ball', 'ramp', 'rope', 'grab', 'erase'];
-    for (let i = 0; i < keys.length; i++) {
-      const bx = bar.x0 + i * (bar.w + bar.gap);
-      if (x >= bx && x <= bx + bar.w) return keys[i];
+// Is (x, y) on the toolbar strip at the top of the canvas?
+function tyOnToolbar(x, y) {
+  return y < 66 && x < 14 + TY_TOOLS.length * 80 + 14;
+}
+
+function tyToolbarToolAt(x, y) {
+  if (!tyOnToolbar(x, y)) return null;
+  const i = Math.floor((x - 14) / 80);
+  if (i < 0 || i >= TY_TOOLS.length) return null;
+  return TY_TOOLS[i].id;
+}
+
+// Handle a click on the yard with the current tool.
+function tyUseTool(world, state, input, x, y) {
+  const tool = state.tool;
+  if (tool === 'block') {
+    tySpawnBlock(world, x, y, state.rotDeg);
+    tyClick();
+  } else if (tool === 'beam') {
+    tySpawnBeam(world, x, y, state.rotDeg);
+    tyClick();
+  } else if (tool === 'wheel') {
+    tySpawnWheel(world, x, y);
+    tyClick();
+  } else if (tool === 'ball') {
+    tySpawnBall(world, x, y);
+    tyClick();
+  } else if (tool === 'ramp') {
+    tySpawnRamp(world, x, y, state.rotDeg - 25);
+    tyClick();
+  } else if (tool === 'tramp') {
+    tySpawnTrampoline(world, x, y, state.rotDeg);
+    tyClick();
+  } else if (tool === 'rope') {
+    tyUseRope(world, input, x, y);
+  } else if (tool === 'erase') {
+    const part = tyPartAt(world, x, y);
+    if (part) {
+      // A ramp or trampoline is a static segment: removing it means
+      // dropping its segment, and renumbering the segments after it.
+      if (part.seg != null) {
+        world.segs.splice(part.seg, 1);
+        for (const p of world.parts) {
+          if (p.seg != null && p.seg > part.seg) p.seg -= 1;
+        }
+      }
+      tyRemovePart(world, part.id);
+      tyClick();
     }
-    return null;
   }
+  // 'grab' is handled by the mouse-down / mouse-move path, not by clicks.
+}
 
-  canvas.addEventListener('pointerdown', (e) => {
-    const p = toLogical(e);
-    input.mouse = { x: p.x, y: p.y, down: true };
-    const tool = toolbarHit(p.x, p.y);
-    if (tool) { input.toolPicked = tool; return; }
-    if (state.tool === 'grab') { input.grabAt = p; return; }
-    if (state.tool === 'erase') { input.eraseAt = p; return; }
-    if (state.tool === 'rope') { input.ropeAt = p; return; }
-    input.placeAt = p;
-  });
-  canvas.addEventListener('pointermove', (e) => {
-    const p = toLogical(e);
-    input.mouse = { x: p.x, y: p.y, down: input.mouse.down };
-    state.ghost = p;
-  });
-  canvas.addEventListener('pointerup', (e) => {
-    input.mouse.down = false;
-    input.grabEnd = true;
-  });
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+// One rope click: the first click remembers an anchor (a part's particle,
+// or a fixed point in empty air); the second click ties the rope.
+function tyUseRope(world, input, x, y) {
+  const near = tyNearestParticle(world, x, y, 30);
+  const anchor = near >= 0 ? { p: near } : { x, y };
+  if (!input.ropeAnchor) {
+    input.ropeAnchor = anchor;
+    tyClick();
+    return;
+  }
+  const first = input.ropeAnchor;
+  input.ropeAnchor = null;
+  // Refuse a rope tied to the same particle twice.
+  if (first.p != null && first.p === anchor.p) return;
+  tySpawnRope(world, first, anchor);
+  tyClick();
+}
 
-  window.addEventListener('keydown', (e) => {
-    if (e.repeat) return;
-    const k = e.key.toLowerCase();
-    for (const [name, def] of Object.entries(PART_DEFS)) {
-      if (def.key === k) { input.toolPicked = name; return; }
+// Wire the canvas and the keyboard up. `hooks` is what main.js supplies:
+// onToolClick, onPause, onClear, onDemoTower, onDemoCar, onToggleGravity,
+// onToggleSound, onNextChallenge, onRotate.
+function tyBindInput(canvas, world, state, input, hooks) {
+  canvas.addEventListener('mousedown', (evt) => {
+    tyEnsureAudio();
+    const pos = tyCanvasPos(canvas, evt);
+    input.mouseX = pos.x;
+    input.mouseY = pos.y;
+    input.mouseDown = true;
+    const tool = tyToolbarToolAt(pos.x, pos.y);
+    if (tool) {
+      state.tool = tool;
+      input.ropeAnchor = null;
+      tyClick();
+      return;
     }
-    if (k === ' ' || k === 'enter') { input.actions |= ACTION_CONFIRM; e.preventDefault(); }
-    else if (k === 'p') input.actions |= ACTION_PAUSE;
-    else if (k === 'g') input.actions |= ACTION_GRAVITY;
-    else if (k === 'c') input.actions |= ACTION_CLEAR;
-    else if (k === 'r') input.actions |= ACTION_ROTATE;
-    else if (k === 'm') input.actions |= ACTION_SOUND;
-    else if (k === 't') input.actions |= ACTION_DEMO_TOWER;
-    else if (k === 'v') input.actions |= ACTION_DEMO_CAR;
-    else if (k === 'f1') { input.challenge = 'star'; e.preventDefault(); }
-    else if (k === 'f2') { input.challenge = 'flag'; e.preventDefault(); }
-    else if (k === 'f3') { input.challenge = 'knock'; e.preventDefault(); }
-    else if (k === 'f4') { input.challenge = 'bridge'; e.preventDefault(); }
+    if (state.tool === 'grab') {
+      const near = tyNearestParticle(world, pos.x, pos.y, 46);
+      if (near >= 0) input.grabbed = near;
+      return;
+    }
+    tyUseTool(world, state, input, pos.x, pos.y);
   });
 
-  input.takeActions = () => { const a = input.actions; input.actions = 0; return a; };
-  return input;
+  canvas.addEventListener('mousemove', (evt) => {
+    const pos = tyCanvasPos(canvas, evt);
+    input.mouseX = pos.x;
+    input.mouseY = pos.y;
+  });
+
+  window.addEventListener('mouseup', () => {
+    input.mouseDown = false;
+    input.grabbed = -1;
+  });
+
+  window.addEventListener('keydown', (evt) => {
+    const k = evt.key.toLowerCase();
+    const tool = TY_TOOLS.find((t) => t.key === evt.key);
+    if (tool) {
+      state.tool = tool.id;
+      input.ropeAnchor = null;
+      tyClick();
+      return;
+    }
+    if (k === ' ') {
+      evt.preventDefault();
+      hooks.onPause();
+    } else if (k === 'r') {
+      state.rotDeg = (state.rotDeg + 45) % 360;
+      tyClick();
+    } else if (k === 'g') {
+      hooks.onToggleGravity();
+    } else if (k === 'c') {
+      hooks.onClear();
+    } else if (k === 't') {
+      hooks.onDemoTower();
+    } else if (k === 'v') {
+      hooks.onDemoCar();
+    } else if (k === 'm') {
+      hooks.onToggleSound();
+    } else if (evt.key === 'Enter') {
+      hooks.onNextChallenge();
+    }
+  });
 }

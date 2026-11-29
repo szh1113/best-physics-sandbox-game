@@ -1,37 +1,87 @@
-// Tumbleyard tuning: every number and colour lives here, in one place.
-// The logical playfield is 1280x720; the renderer scales it to the window.
-export const FIELD = { width: 1280, height: 720, groundY: 648 };
-export const STEP = 1 / 60;
-export const GRAVITY = 1500; // px/s^2 — chunky, readable motion on screen
-export const MAX_PARTICLES = 420;
-export const MAX_BODIES = 90;
+// Tumbleyard — tuning numbers, palette, tools and challenge definitions.
+// Everything the rest of the game reads lives here so the feel of the yard
+// can be retuned from one place.
 
-export const PART_DEFS = {
-  block: { label: 'Block', key: '1', w: 64, h: 64, color: '#c98a3d', hint: 'Wooden block — stack it' },
-  beam:  { label: 'Beam',  key: '2', w: 110, h: 26, color: '#8a6a3f', hint: 'Long beam — bridge gaps' },
-  wheel: { label: 'Wheel', key: '3', r: 26, color: '#2f3542', hint: 'Wheel — roll it, bolt it on' },
-  ball:  { label: 'Ball',  key: '4', r: 20, color: '#e5534b', hint: 'Heavy ball — wrecking ball' },
-  ramp:  { label: 'Ramp',  key: '5', w: 120, h: 14, color: '#4f7fa8', hint: 'Steel ramp — launch things' },
-  rope:  { label: 'Rope',  key: '6', color: '#d8c690', hint: 'Rope — click two parts to tie them' },
-  grab:  { label: 'Grab',  key: '7', color: '#4fc3f7', hint: 'Grab and drag any part' },
-  erase: { label: 'Erase', key: '8', color: '#ff7a7a', hint: 'Click a part to remove it' },
+const TY_W = 1280;          // yard width in pixels (canvas size)
+const TY_H = 720;           // yard height in pixels
+const TY_GROUND = 648;      // top of the yard floor
+const TY_PIT = { x0: 884, x1: 1056, floor: 712 }; // gap in the floor
+const TY_GRAV = 0.55;       // gravity added to vertical velocity each step
+const TY_AIR = 0.995;       // velocity kept each step (air drag)
+const TY_ITER = 40;         // constraint solver passes per step
+const TY_STEPS = 2;         // physics steps per animation frame
+
+// The golden star the tower challenge aims for, and the flag the car
+// challenge drives to. Both are drawn by render.js from these spots.
+const TY_STAR = { x: 640, y: 96, r: 26 };
+const TY_FLAG = { x: 1196, y: TY_GROUND, pole: 118 };
+
+const TY_PALETTE = {
+  skyTop: '#8ec8ee',
+  skyBottom: '#dceffb',
+  sun: '#ffd94d',
+  hillFar: '#9ccb8e',
+  hillNear: '#7fb069',
+  floor: '#8a6b4a',
+  floorTop: '#a8835c',
+  floorEdge: '#6b4f33',
+  pit: '#3d2c1c',
+  wood: '#b07a3e',
+  woodDark: '#8a5c2a',
+  woodLight: '#d29a5b',
+  steel: '#7d8a99',
+  steelDark: '#55606e',
+  steelLight: '#aab6c4',
+  rope: '#c9a86a',
+  ropeHot: '#ff4d2e',
+  ball: '#3c4450',
+  ballShine: '#6b7686',
+  red: '#d64541',
+  redDark: '#a02c28',
+  gold: '#f5b90d',
+  ink: '#22303c',
+  panel: 'rgba(20, 32, 44, 0.82)',
+  panelEdge: 'rgba(255, 255, 255, 0.25)',
 };
 
-export const CHALLENGES = [
-  { id: 'star',   label: 'Reach the Star',   key: 'F1', desc: 'Build a tower tall enough to touch the golden star.' },
-  { id: 'flag',   label: 'Reach the Flag',   key: 'F2', desc: 'Build a rolling vehicle and drive it to the flag.' },
-  { id: 'knock',  label: 'Knock the Tower',  key: 'F3', desc: 'Topple the red tower with balls — fewest balls wins.' },
-  { id: 'bridge', label: 'Bridge the Gap',   key: 'F4', desc: 'Span the pit so a wheel can roll across.' },
+// The eight tools on the toolbar, in toolbar order. `key` is the keyboard
+// shortcut, `label` is what the toolbar button shows.
+const TY_TOOLS = [
+  { id: 'block', key: '1', label: 'Block', hint: 'wooden block — stack it' },
+  { id: 'beam', key: '2', label: 'Beam', hint: 'long beam — bridge gaps' },
+  { id: 'wheel', key: '3', label: 'Wheel', hint: 'wheel — rolls, bolts onto blocks' },
+  { id: 'ball', key: '4', label: 'Ball', hint: 'heavy ball — wrecking ball' },
+  { id: 'ramp', key: '5', label: 'Ramp', hint: 'steel ramp — launch things' },
+  { id: 'rope', key: '6', label: 'Rope', hint: 'click two parts to tie them' },
+  { id: 'grab', key: '7', label: 'Grab', hint: 'drag any part around' },
+  { id: 'erase', key: '8', label: 'Erase', hint: 'click a part to remove it' },
+  { id: 'tramp', key: '9', label: 'Trampoline', hint: 'bouncy pad — launch things sky-high' },
 ];
 
-export const PALETTE = {
-  skyTop: '#1d2b45', skyMid: '#2c4266', skyBot: '#3d5a80',
-  ground: '#3a2f26', groundTop: '#5a4632', pit: '#141a26',
-  panel: 'rgba(16,22,36,0.88)', panelEdge: '#4a5a78',
-  text: '#eef1f5', muted: '#9aa7bd', accent: '#f2c94c',
-  star: '#ffd94d', flag: '#37d67a', wood: '#c98a3d', woodDark: '#8a5a24',
-  metal: '#7d8aa0', rubber: '#2f3542', rope: '#d8c690', ball: '#e5534b',
-};
-
-export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-export const BEST_KEY = 'tumbleyard.best';
+// The four challenges, in the order Enter cycles through them.
+const TY_CHALLENGES = [
+  {
+    id: 'star',
+    code: 'F1',
+    name: 'Reach the Star',
+    hint: 'Build a tower tall enough to touch the golden star.',
+  },
+  {
+    id: 'flag',
+    code: 'F2',
+    name: 'Reach the Flag',
+    hint: 'Build a rolling vehicle and drive it to the flag.',
+  },
+  {
+    id: 'topple',
+    code: 'F3',
+    name: 'Knock the Tower',
+    hint: 'Topple the red tower with wrecking balls.',
+  },
+  {
+    id: 'bridge',
+    code: 'F4',
+    name: 'Bridge the Gap',
+    hint: 'Span the pit so a wheel can roll across it.',
+  },
+];
